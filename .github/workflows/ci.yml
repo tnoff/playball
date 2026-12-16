@@ -113,7 +113,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: tnoff/github-workflows/.github/workflows/codeql.yml@248e4662d50c1fa571e5078b41aef7cd65bc22ab  # codeql-v1.0.7
+    uses: tnoff/github-workflows/.github/workflows/codeql.yml@f485a61646bbe618ab45c9548b1b041ab36fe58e  # codeql-v1.0.8
     with:
       languages: '["javascript-typescript"]'
 
@@ -130,7 +130,7 @@ jobs:
     name: Build and scan image
     needs: changes
     if: needs.changes.outputs.image == 'true'
-    uses: tnoff/github-workflows/.github/workflows/docker-build-check.yml@adea087c43d56fd13d5b1abf2d5f2ba3e695784d  # docker-build-check-v1.0.0
+    uses: tnoff/github-workflows/.github/workflows/docker-build-check.yml@6dd2d4e22da110e8823a91bd8530fcdc31475526  # docker-build-check-v1.1.0
 
   result:
     name: CI result
