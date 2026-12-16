@@ -1,0 +1,145 @@
+name: CD
+
+# Runs on every push to the default branch, in one run: tells fleet-mirror to push the repo to its GitLab copy,
+# builds and pushes the image when an image input changed, and publishes the TechDocs when the docs changed. It
+# replaces mirror.yml, publish-image.yml and a separate TechDocs workflow. Fork-only file: upstream has none of them,
+# so nothing conflicts when upstream is merged. (Upstream's own publish workflows, Docker Hub and npm, were removed
+# from this fork: they need credentials that belong to paaatrick/playball. If upstream edits either file, a merge
+# shows a modify/delete conflict; resolve it by keeping the deletion.)
+#
+# This fork has no VERSION, changelog or release tags, so unlike the rest of the fleet the image goes out on an image
+# change alone, as before, and there is nothing to fold or tag.
+#
+# What runs depends on what the push changed (see the `scope` step): the image only when an image input changed, the
+# TechDocs job only when the docs changed, and the mirror on every push.
+
+on:
+  push:
+    branches:
+      - main
+
+# One run at a time, none cancelled.
+concurrency:
+  group: cd
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    name: Scope and mirror
+    runs-on: ubuntu-26.04
+    outputs:
+      image: ${{ steps.scope.outputs.image }}
+      docs: ${{ steps.scope.outputs.docs }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A job cannot filter on `paths:`, so decide here. A push whose previous head is not in the clone (a force push)
+      # does everything.
+      #
+      #   image  Dockerfile, .dockerignore, package.json, package-lock.json, src/ or bin/ changed: build and push the
+      #          image (the identical filter is in ci.yml's `changes` job).
+      #   docs   docs/, mkdocs.yml, catalog-info.yaml or the root README docs/ symlinks to changed: publish the TechDocs.
+      - name: Scope of the push
+        id: scope
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          image=true
+          docs=true
+          if git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            files="$(git diff --name-only "${BEFORE}" "${AFTER}")"
+            image=false
+            docs=false
+            if printf '%s\n' "${files}" | grep -qE '^(Dockerfile$|\.dockerignore$|package\.json$|package-lock\.json$|src/|bin/)'; then
+              image=true
+            fi
+            if printf '%s\n' "${files}" | grep -qE '^(docs/|mkdocs\.yml$|catalog-info\.yaml$|README\.md$)'; then
+              docs=true
+            fi
+          fi
+          echo "image: ${image}"
+          echo "docs: ${docs}"
+          {
+            echo "image=${image}"
+            echo "docs=${docs}"
+          } >> "$GITHUB_OUTPUT"
+
+      # Ask fleet-mirror (tnoff/github-workflows) to push this repo to its GitLab copy now, instead of at the next
+      # hourly sweep, which still runs and backstops a dropped dispatch. The GitLab token lives on github-workflows
+      # only, so this holds nothing but the tnoff-ci App credentials. It never fails a merge (fail_on_error defaults
+      # false). This fork creates no tags, so the old tag-push trigger is gone.
+      - name: Mirror to GitLab
+        if: ${{ !cancelled() }}
+        uses: tnoff/github-workflows/actions/mirror-dispatch@be837b32597f9024bac434524b8e1c2dd7264fb8  # action-mirror-dispatch-v1.0.0
+        with:
+          app_client_id: ${{ secrets.CI_APP_CLIENT_ID }}
+          app_private_key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+
+  # Builds the fork's own image and pushes it to the public OCIR repository, so it can be pulled on personal devices
+  # with no login. Multi-platform (amd64 + arm64) in one manifest list; the default runner is arm64, so the amd64 leg
+  # is emulated under QEMU and is the slow part (npm ci).
+  #
+  # single_tag: only a moving `latest` is pushed. Nothing ever pulls a specific past build of a personal-device image,
+  # so a per-commit tag is pure accumulation. This is the whole retention policy: one tag, overwritten.
+  #
+  # The registry, namespace and repo name are Actions variables, not secrets, and have to stay that way: GitHub blanks
+  # a job output that contains secret material, which would empty docker-push's `image` output.
+  #
+  # Fails open: an unknown previous head builds anyway, because a build that did not need to happen costs minutes and
+  # one that silently did not happen leaves the published image stale.
+  push-image:
+    name: Build and push
+    needs: mirror
+    if: ${{ !cancelled() && needs.mirror.outputs.image == 'true' }}
+    # Logs in to OCIR with a short-lived token from this job's GitHub OIDC identity, not a stored credential
+    # (tnoff/terraform#180). OCI maps this repo's push to main to a user that may push only this repo's OCIR
+    # repositories (tnoff/terraform oci/ocir-pushers.tf); that trust is keyed on the push, not this file's name.
+    permissions:
+      contents: read
+      id-token: write
+    uses: tnoff/github-workflows/.github/workflows/docker-push-oidc.yml@5a6f80dffddfa833301b438ec9b2052d7f2c24f2  # docker-push-oidc-v1.0.0
+    with:
+      oidc_exchange_domain_url: ${{ vars.OIDC_EXCHANGE_DOMAIN_URL }}
+      oidc_exchange_client_id: ${{ vars.OIDC_EXCHANGE_CLIENT_ID }}
+      registry: ${{ vars.OCI_REGISTRY }}
+      namespace: ${{ vars.OCI_NAMESPACE }}
+      repo_name: ${{ vars.OCI_REPO_NAME }}
+      platform: linux/amd64,linux/arm64
+      single_tag: true
+    secrets:
+      oidc_exchange_client_secret: ${{ secrets.OIDC_EXCHANGE_CLIENT_SECRET }}
+      oci_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
+
+  # Builds this repo's mkdocs.yml + docs/ with @techdocs/cli and publishes to the S3-compatible TechDocs bucket. The
+  # backstage backend runs with techdocs.builder: external because it has no Docker, so something else has to build
+  # and publish -- see docker-apps + tnoff/backstage#20.
+  #
+  # Publishes with a short-lived OCI token from this job's GitHub OIDC identity, not a stored S3 key
+  # (tnoff/terraform#217). OCI maps this repo's push to main to the user that may write only its own
+  # default/component/ prefix in the TechDocs bucket (tnoff/terraform oci/techdocs-publishers.tf). For playball that
+  # is the same user that pushes the image, with the TechDocs policy added.
+  techdocs:
+    name: Publish TechDocs
+    needs: mirror
+    if: needs.mirror.outputs.docs == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: tnoff/github-workflows/.github/workflows/techdocs-publish-oidc.yml@717d50d682ec44c1e8a7b73e18f12a90735cc4d8  # techdocs-publish-oidc-v1.1.2
+    with:
+      entity_ref: default/Component/playball
+      techdocs_bucket_name: backstage_techdocs
+      oidc_exchange_domain_url: ${{ vars.OIDC_EXCHANGE_DOMAIN_URL }}
+      oidc_exchange_client_id: ${{ vars.OIDC_EXCHANGE_CLIENT_ID }}
+    secrets:
+      oidc_exchange_client_secret: ${{ secrets.OIDC_EXCHANGE_CLIENT_SECRET }}
+      oci_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}

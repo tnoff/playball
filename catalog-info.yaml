@@ -9,6 +9,8 @@ apiVersion: backstage.io/v1alpha1
 kind: Component
 metadata:
   name: playball
+  annotations:
+    backstage.io/techdocs-ref: dir:.
   description: >-
     Fork of paaatrick/playball: watch MLB games from the terminal. Published as
     a multi-platform (amd64 + arm64) image in a public OCIR repository so it can
