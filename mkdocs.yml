@@ -1,0 +1,8 @@
+site_name: 'playball'
+site_description: 'Fork of paaatrick/playball: watch MLB games from the terminal'
+
+nav:
+  - Home: README.md
+
+plugins:
+  - techdocs-core
