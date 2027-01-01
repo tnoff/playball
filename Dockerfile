@@ -1,5 +1,5 @@
 # Based on https://docs.docker.com/guides/nodejs/containerize/
-ARG NODE_VERSION=26.15.1-alpine
+ARG NODE_VERSION=26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 FROM node:${NODE_VERSION} AS base
 
 # Set working directory
@@ -47,7 +47,7 @@ RUN npm run build
 # ========================================
 # Production Stage
 # ========================================
-ARG NODE_VERSION=26.15.1-alpine
+ARG NODE_VERSION=26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 FROM node:${NODE_VERSION} AS production
 
 # Set working directory
