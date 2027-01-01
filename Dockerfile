@@ -53,6 +53,10 @@ FROM node:${NODE_VERSION} AS production
 # Set working directory
 WORKDIR /app
 
+# The node:alpine tag lags the Alpine repos (busybox, ssl_client and OpenSSL are reported as HIGH by the
+# scanner until upgraded), so pull the patched packages before anything else.
+RUN apk upgrade --no-cache
+
 # Create non-root user for security
 RUN addgroup -g 1001 -S nodejs && \
     adduser -S nodejs -u 1001 -G nodejs
